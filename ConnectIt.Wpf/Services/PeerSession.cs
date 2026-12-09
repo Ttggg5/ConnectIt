@@ -340,12 +340,17 @@ public sealed class PeerSession : IDisposable
         frame[FrameLengthPrefixSize] = type;
         payload.CopyTo(frame.AsMemory(FrameLengthPrefixSize + 1));
 
+        // 取消只能發生在「還沒開始寫」之前(等鎖的時候、拿到鎖的當下)。一旦開始寫入就必須把整個訊框寫完:
+        // 把取消 token 傳給 SslStream.WriteAsync 的話,取消傳輸時常常剛好卡在寫一個 64KB 區塊的中途,
+        // 對方會收到半個訊框(或半個 TLS record),之後整條串流錯位/解密失敗,連線就斷了。
+        // 真的卡住寫不出去(對方消失)時,有心跳逾時/Disconnect() 關掉 socket 讓寫入丟例外結束。
         await _writeLock.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            await stream.WriteAsync(frame, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            await stream.WriteAsync(frame, CancellationToken.None).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // 寫入失敗通常代表連線已經斷了,交給背景的監控迴圈去處理斷線通知即可。
         }
@@ -1460,6 +1465,8 @@ public sealed class PeerSession : IDisposable
                     try
                     {
                         await WriteFrameAsync(FrameType.Chunk, chunk.AsMemory(0, length), pipelineCts.Token).ConfigureAwait(false);
+                        // 寫入途中被取消的話這一塊還是會完整送出(見 WriteFrameAsync),但傳輸已經結束,不要再回報進度。
+                        pipelineCts.Token.ThrowIfCancellationRequested();
                         transfer.TransferredBytes += length;
 
                         var (folderBytes, folderTotal) = GetFolderProgressTotals(transfer);

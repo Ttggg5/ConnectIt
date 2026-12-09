@@ -179,6 +179,54 @@ public class FileTransferTests : IDisposable
         Assert.True(await WaitUntilAsync(() => !File.Exists(expectedDestinationPath), WaitTimeout));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancelFileTransfer_WhileChunksAreInFlight_KeepsConnectionUsable(bool receiverCancels)
+    {
+        await ConnectAsync();
+
+        // 取消時傳送端常常正卡在寫一個區塊的中途;以前取消會打斷那次寫入,對方收到半個訊框,整條連線就斷了。
+        var sourcePath = CreateTempSourceFile("big.bin", 32 * 1024 * 1024);
+        var downloadFolder = CreateDownloadFolder("cancel-inflight-" + receiverCancels);
+
+        _acceptor.FileOffered += (_, e) => _acceptor.RespondToFileOffer(e.TransferId, true, downloadFolder);
+
+        FileTransferEndedEventArgs? senderEnded = null;
+        FileTransferEndedEventArgs? receiverEnded = null;
+        _initiator.FileTransferEnded += (_, e) => senderEnded = e;
+        _acceptor.FileTransferEnded += (_, e) => receiverEnded = e;
+
+        var cancelling = 0;
+        var cancellingSide = receiverCancels ? _acceptor : _initiator;
+        cancellingSide.FileTransferProgress += (_, e) =>
+        {
+            // 收到一些內容後,從另一條執行緒取消(不在傳送迴圈本身裡面,才會撞上進行中的寫入)。
+            if (e.BytesTransferred > 1024 * 1024 && Interlocked.Exchange(ref cancelling, 1) == 0)
+            {
+                _ = Task.Run(() => cancellingSide.Sessions.Single().CancelFileTransfer());
+            }
+        };
+
+        await _initiator.Sessions.Single().SendFileAsync(sourcePath);
+        Assert.True(await WaitUntilAsync(() => senderEnded != null && receiverEnded != null, WaitTimeout));
+
+        // 等一下,讓取消之後還在路上的區塊都送完/被丟掉,再確認連線還在、而且還能正常傳下一個檔案。
+        await Task.Delay(500);
+        Assert.True(_initiator.IsConnected);
+        Assert.True(_acceptor.IsConnected);
+
+        senderEnded = null;
+        receiverEnded = null;
+        var secondPath = CreateTempSourceFile("after-cancel.bin", 300_000);
+        await _initiator.Sessions.Single().SendFileAsync(secondPath);
+
+        Assert.True(await WaitUntilAsync(() => senderEnded != null && receiverEnded != null, WaitTimeout));
+        Assert.Equal(FileTransferEndReason.Completed, senderEnded!.Reason);
+        Assert.Equal(FileTransferEndReason.Completed, receiverEnded!.Reason);
+        Assert.Equal(File.ReadAllBytes(secondPath), File.ReadAllBytes(receiverEnded.SavedFilePath!));
+    }
+
     [Fact]
     public async Task SendFileAsync_WhileAnotherTransferIsActive_IsAutoRejectedWithoutDisturbingTheFirst()
     {
