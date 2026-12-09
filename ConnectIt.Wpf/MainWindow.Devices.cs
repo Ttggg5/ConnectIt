@@ -198,29 +198,96 @@ public partial class MainWindow
             return;
         }
 
+        // 等待對話框還沒出現前沒有遮罩擋著,避免使用者連點同一個(或另一個)裝置重複送出請求。
+        if (_connectRequestInProgress)
+        {
+            return;
+        }
+
+        _connectRequestInProgress = true;
+        try
+        {
+            await ConnectWithWaitingDialogCoreAsync(device);
+        }
+        finally
+        {
+            _connectRequestInProgress = false;
+        }
+    }
+
+    private bool _connectRequestInProgress;
+
+    /// <summary>
+    /// 「等待對方接受」對話框延後多久才顯示。對方信任這台裝置時會自動接受,通常幾百毫秒內就連上了;
+    /// 一開始就顯示的話,配對碼對話框會閃一下又自己關掉。所以等這段時間還沒有結果才顯示——
+    /// 已經拿到配對碼的話,從拿到的那一刻再多等這麼久(自動接受就是在這之後立刻回覆)。
+    /// </summary>
+    private static readonly TimeSpan WaitingDialogRevealDelay = TimeSpan.FromMilliseconds(1000);
+
+    private async Task ConnectWithWaitingDialogCoreAsync(DiscoveredDevice device)
+    {
         using var cts = new CancellationTokenSource();
         var dialogShown = false;
+        var finished = false;
         TextBlock? pairingCodeText = null;
+        string? pairingCode = null;
+        var startedAt = Environment.TickCount64;
+        long pairingCodeAt = 0;
 
-        if (!DialogHost.IsDialogOpen(RootDialogIdentifier))
+        // 以下的區域變數都只在 UI 執行緒上讀寫(配對碼回呼用 BeginInvoke 排回來)。
+        async Task RevealWaitingDialogAsync()
         {
+            var delayMs = (long)WaitingDialogRevealDelay.TotalMilliseconds;
+            while (!finished)
+            {
+                var showAt = Math.Max(startedAt + delayMs, pairingCodeAt == 0 ? 0 : pairingCodeAt + delayMs);
+                var remaining = showAt - Environment.TickCount64;
+                if (remaining <= 0)
+                {
+                    break;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(remaining));
+            }
+
+            if (finished || DialogHost.IsDialogOpen(RootDialogIdentifier))
+            {
+                return;
+            }
+
             var (dialog, codeText) = BuildWaitingForAcceptDialog(device.DisplayName, () => cts.Cancel());
             pairingCodeText = codeText;
+            if (pairingCode != null)
+            {
+                codeText.Text = DeviceIdentity.FormatPairingCode(pairingCode);
+            }
+
             _ = DialogHost.Show(dialog, RootDialogIdentifier);
             dialogShown = true;
         }
+
+        _ = RevealWaitingDialogAsync();
 
         // 加密連線建立後才算得出配對碼(背景執行緒回呼),顯示在等待對話框上讓使用者跟對方畫面核對。
         var outcome = await _connection.RequestConnectionWithOutcomeAsync(
             device.Address, device.Port, MyDeviceName, device.DisplayName,
             code => Dispatcher.BeginInvoke(() =>
             {
+                if (finished)
+                {
+                    return;
+                }
+
+                pairingCode = code;
+                pairingCodeAt = Environment.TickCount64;
                 if (pairingCodeText != null)
                 {
                     pairingCodeText.Text = DeviceIdentity.FormatPairingCode(code);
                 }
             }),
             cts.Token);
+
+        finished = true;
 
         if (dialogShown && DialogHost.IsDialogOpen(RootDialogIdentifier))
         {
