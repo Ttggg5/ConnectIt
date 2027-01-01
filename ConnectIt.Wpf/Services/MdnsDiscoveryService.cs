@@ -112,6 +112,17 @@ public sealed class MdnsDiscoveryService : IDisposable
     }
 
     /// <summary>
+    /// 網路位址改變後,用目前的網卡與 IP 重建多播 socket(已登記的廣播內容與已找到的裝置都會保留)。
+    /// MulticastService 自己只在「出現新的網卡」時才會重建;網卡早就啟用、只是晚一點才拿到 IP 的情況
+    /// (開機自動啟動時很常見)不會處理,會一直收送不到封包。IP 有變時呼叫端要再呼叫一次 <see cref="Advertise"/>。
+    /// </summary>
+    public void RebindNetwork()
+    {
+        // 重複呼叫 Start() 是刻意的:它會清掉已知網卡清單並重新建立 socket。不用 Stop() 是因為那會把事件處理常式全部清空。
+        _mdns?.Start();
+    }
+
+    /// <summary>
     /// 定期重送查詢(維持對方裝置的存活時間)並清掉太久沒回應的裝置,
     /// 當作對方沒送出/送丟 goodbye 封包時的保險機制。
     /// </summary>

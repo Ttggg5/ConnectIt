@@ -13,7 +13,8 @@ namespace ConnectIt.Wpf;
 // MainWindow.FileTransfer.cs(檔案/資料夾傳輸與傳輸紀錄)、MainWindow.Settings.cs(設定頁)、
 // MainWindow.VideoServer.cs(影片伺服器主機端操作)、MainWindow.RemoteControl.cs(遙控面板)、
 // MainWindow.VideoViewer.cs(影片伺服器觀看端)、MainWindow.Onboarding.cs(首次啟動引導)、
-// MainWindow.ScreenMirror.cs(螢幕鏡像:觀看/分享螢幕與遠端操控)、MainWindow.Update.cs(自我更新)、MainWindow.RemoteKeys.cs(遙控器:媒體鍵與快捷鍵)。
+// MainWindow.ScreenMirror.cs(螢幕鏡像:觀看/分享螢幕與遠端操控)、MainWindow.Update.cs(自我更新)、MainWindow.RemoteKeys.cs(遙控器:媒體鍵與快捷鍵)、
+// MainWindow.BackgroundStart.cs(開機時在背景載入、網路變化後重新綁定裝置探索)。
 // 這個檔案只留下跨功能共用的欄位/建構子/視窗生命週期與導覽切換。
 public partial class MainWindow : Window
 {
@@ -113,6 +114,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _remoteControlPollTimer.Stop();
+            StopNetworkChangeMonitoring();
             _searchCts?.Cancel();
             _discovery.Dispose();
             _connection.Dispose();
@@ -147,6 +149,9 @@ public partial class MainWindow : Window
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
+        // 在抓取目前的 IP 之前就先開始監看,才不會漏掉啟動途中的網路變化。
+        StartNetworkChangeMonitoring();
+
         // 一開機就自動廣播、自動開始監聽,不需要使用者手動按按鈕。
         _discovery.Start();
         _connection.ConnectTimeout = TimeSpan.FromSeconds(_connectionSettings.ConnectTimeoutSeconds);

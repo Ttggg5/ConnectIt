@@ -79,6 +79,10 @@ public partial class App : Application
         {
             window.Show();
         }
+        else
+        {
+            window.LoadInBackground();
+        }
 
         _sendRequests = new SendRequestServer(SendPipeName);
         _sendRequests.BatchReady += (_, paths) => Dispatcher.BeginInvoke(() => window.HandleQuickSend(paths));
@@ -143,6 +147,7 @@ public partial class App : Application
             return;
         }
 
+        (window as MainWindow)?.FinishBackgroundLoad();
         window.Show();
         if (window.WindowState == WindowState.Minimized)
         {
